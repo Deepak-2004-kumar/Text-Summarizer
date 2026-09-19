@@ -1,0 +1,14 @@
+
+save_summary_model/
+
+__pycache__/
+
+*.pyc
+
+.venv/
+
+venv/
+
+.env
+
+save_summary_model/
