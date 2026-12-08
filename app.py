@@ -12,11 +12,11 @@ from huggingface_hub import InferenceClient
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# FastAPI
+# FastAPI application
 app = FastAPI(
     title="Text Summarizer API",
     description="Fine-tuned T5 Text Summarization using Hugging Face",
-    version="4.0.0"
+    version="5.0.0"
 )
 
 # CORS
@@ -36,25 +36,16 @@ MODEL_ID = os.getenv(
     "HF_MODEL_ID",
     "Deepakank/text-summarizer"
 )
-HF_INFERENCE_URL = os.getenv("HF_INFERENCE_URL")
 
 client = None
 
 if HF_TOKEN:
-    if HF_INFERENCE_URL:
-        client = InferenceClient(
-            model=HF_INFERENCE_URL.rstrip("/"),
-            token=HF_TOKEN,
-            timeout=180
-        )
-        logger.info("Using dedicated Hugging Face endpoint")
-    else:
-        client = InferenceClient(
-            provider="hf-inference",
-            api_key=HF_TOKEN,
-            timeout=180
-        )
-        logger.info("Using Hugging Face serverless inference")
+    client = InferenceClient(
+        provider="auto",
+        api_key=HF_TOKEN,
+        timeout=180
+    )
+    logger.info("Hugging Face serverless inference client initialized")
 else:
     logger.warning("HF_TOKEN is missing")
 
@@ -66,77 +57,78 @@ class DialogueInput(BaseModel):
         max_length=50000
     )
 
-# Text cleaning
+# Clean input text
 def clean_data(text: str) -> str:
     text = re.sub(r"\r\n", " ", text)
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r"<.*?>", " ", text)
-    return text.strip().lower()
+    return text.strip()
 
-# Summarization
-
+# Summarization function
 def summarize_dialogue(dialogue: str) -> str:
 
     if client is None:
-        raise RuntimeError("HF_TOKEN is not configured in Render")
+        raise RuntimeError(
+            "HF_TOKEN is not configured in Render."
+        )
 
     dialogue = clean_data(dialogue)
 
     if not dialogue:
-        raise ValueError("Please enter text to summarize")
+        raise ValueError("Please enter text to summarize.")
 
     result = client.summarization(
-        dialogue,
-        model=HF_INFERENCE_URL if HF_INFERENCE_URL else MODEL_ID,
+        text=dialogue,
+        model=MODEL_ID,
         generate_parameters={
             "max_length": 150,
             "min_length": 20,
             "num_beams": 4,
             "do_sample": False
-        }
+        },
+        truncation="longest_first",
+        clean_up_tokenization_spaces=True
     )
 
-    summary = getattr(result, "summary_text", None)
+    summary = (
+        getattr(result, "generated_text", None)
+        or getattr(result, "summary_text", None)
+    )
 
     if not summary and isinstance(result, dict):
         summary = (
-            result.get("summary_text")
-            or result.get("generated_text")
+            result.get("generated_text")
+            or result.get("summary_text")
         )
 
     if not summary:
         raise RuntimeError(
-            f"Unexpected Hugging Face response: {result}"
+            f"Empty or unexpected response: {result}"
         )
 
     return summary.strip()
 
-
-# Home
+# Home route
 @app.get("/")
 def home():
     return {
         "status": "success",
         "message": "Text Summarizer API is running!",
         "model": MODEL_ID,
-        "inference": (
-            "dedicated_endpoint"
-            if HF_INFERENCE_URL
-            else "serverless"
-        )
+        "inference": "Hugging Face Serverless Providers"
     }
 
-# Health
+# Health route
 @app.get("/health")
 def health():
     return {
         "status": "healthy",
         "token_configured": bool(HF_TOKEN),
         "client_configured": client is not None,
-        "endpoint_configured": bool(HF_INFERENCE_URL)
+        "inference": "serverless"
     }
 
-# Summarize
+# Summarization route
 @app.post("/summarize/")
 def summarize(dialogue_input: DialogueInput):
 
@@ -157,9 +149,11 @@ def summarize(dialogue_input: DialogueInput):
         )
 
     except Exception as e:
-        logger.exception("Hugging Face inference failed")
+        logger.exception(
+            "Hugging Face serverless inference failed"
+        )
 
         raise HTTPException(
             status_code=502,
-            detail=f"Hugging Face error: {str(e)[:1000]}"
+            detail="Hugging Face serverless inference failed. Check Render logs for the actual provider error."
         )
