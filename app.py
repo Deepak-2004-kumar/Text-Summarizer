@@ -74,6 +74,7 @@ def clean_data(text: str) -> str:
     return text.strip().lower()
 
 # Summarization
+
 def summarize_dialogue(dialogue: str) -> str:
 
     if client is None:
@@ -87,9 +88,12 @@ def summarize_dialogue(dialogue: str) -> str:
     result = client.summarization(
         dialogue,
         model=HF_INFERENCE_URL if HF_INFERENCE_URL else MODEL_ID,
-        max_length=150,
-        min_length=20,
-        do_sample=False
+        generate_parameters={
+            "max_length": 150,
+            "min_length": 20,
+            "num_beams": 4,
+            "do_sample": False
+        }
     )
 
     summary = getattr(result, "summary_text", None)
@@ -106,6 +110,7 @@ def summarize_dialogue(dialogue: str) -> str:
         )
 
     return summary.strip()
+
 
 # Home
 @app.get("/")
