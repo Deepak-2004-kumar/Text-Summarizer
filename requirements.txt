@@ -1,7 +1,4 @@
+
 fastapi
 uvicorn[standard]
-transformers
-torch
-sentencepiece
-safetensors
-accelerate
+huggingface_hub>=0.30.0
