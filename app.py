@@ -1,28 +1,25 @@
 
 import os
 import re
+import logging
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from huggingface_hub import InferenceClient
 
+# Logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-# ==================================================
-# 1. FASTAPI APPLICATION
-# ==================================================
-
+# FastAPI
 app = FastAPI(
     title="Text Summarizer API",
-    description="Text Summarization using Hugging Face Hosted Inference",
-    version="3.0.0"
+    description="Fine-tuned T5 Text Summarization using Hugging Face",
+    version="4.0.0"
 )
 
-
-# ==================================================
-# 2. CORS CONFIGURATION
-# ==================================================
-
+# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -33,158 +30,86 @@ app.add_middleware(
     allow_headers=["*"]
 )
 
-
-# ==================================================
-# 3. HUGGING FACE CONFIGURATION
-# ==================================================
-
+# Hugging Face configuration
 HF_TOKEN = os.getenv("HF_TOKEN")
-
 MODEL_ID = os.getenv(
     "HF_MODEL_ID",
     "Deepakank/text-summarizer"
 )
-
-# Optional: URL of a dedicated Hugging Face Inference Endpoint.
-# Leave unset when trying serverless Inference Providers.
 HF_INFERENCE_URL = os.getenv("HF_INFERENCE_URL")
 
 client = None
 
 if HF_TOKEN:
-
     if HF_INFERENCE_URL:
-
-        # Dedicated Hugging Face Inference Endpoint
         client = InferenceClient(
-            model=HF_INFERENCE_URL,
-            api_key=HF_TOKEN,
-            timeout=120
+            model=HF_INFERENCE_URL.rstrip("/"),
+            token=HF_TOKEN,
+            timeout=180
         )
-
-        print("Using dedicated Hugging Face Endpoint")
-
+        logger.info("Using dedicated Hugging Face endpoint")
     else:
-
-        # Hugging Face serverless Inference Provider
         client = InferenceClient(
             provider="hf-inference",
             api_key=HF_TOKEN,
-            timeout=120
+            timeout=180
         )
-
-        print("Using Hugging Face serverless inference")
-
+        logger.info("Using Hugging Face serverless inference")
 else:
+    logger.warning("HF_TOKEN is missing")
 
-    print("WARNING: HF_TOKEN is not configured")
-
-
-# ==================================================
-# 4. REQUEST MODEL
-# ==================================================
-
+# Request model
 class DialogueInput(BaseModel):
-
     dialogue: str = Field(
         ...,
         min_length=1,
         max_length=50000
     )
 
-
-# ==================================================
-# 5. TEXT CLEANING
-# ==================================================
-
+# Text cleaning
 def clean_data(text: str) -> str:
-
     text = re.sub(r"\r\n", " ", text)
-
     text = re.sub(r"\s+", " ", text)
-
     text = re.sub(r"<.*?>", " ", text)
-
     return text.strip().lower()
 
-
-# ==================================================
-# 6. SUMMARIZATION FUNCTION
-# ==================================================
-
+# Summarization
 def summarize_dialogue(dialogue: str) -> str:
 
     if client is None:
-        raise RuntimeError(
-            "Hugging Face token is missing. "
-            "Configure HF_TOKEN in Render."
-        )
+        raise RuntimeError("HF_TOKEN is not configured in Render")
 
     dialogue = clean_data(dialogue)
 
     if not dialogue:
-        raise ValueError("Please enter text to summarize.")
+        raise ValueError("Please enter text to summarize")
 
-    # Use your fine-tuned model.
-    # For a dedicated endpoint, the endpoint URL
-    # is already configured in the client.
+    result = client.summarization(
+        dialogue,
+        model=HF_INFERENCE_URL if HF_INFERENCE_URL else MODEL_ID,
+        max_length=150,
+        min_length=20,
+        do_sample=False
+    )
 
-    inference_options = {
-        "generate_parameters": {
-            "max_length": 150,
-            "min_length": 20,
-            "num_beams": 4,
-            "do_sample": False
-        },
-        "truncation": "longest_first",
-        "clean_up_tokenization_spaces": True
-    }
+    summary = getattr(result, "summary_text", None)
 
-    if HF_INFERENCE_URL:
-
-        result = client.summarization(
-            dialogue,
-            **inference_options
-        )
-
-    else:
-
-        result = client.summarization(
-            dialogue,
-            model=MODEL_ID,
-            **inference_options
-        )
-
-    # Handle different response representations.
-    if isinstance(result, dict):
-
+    if not summary and isinstance(result, dict):
         summary = (
             result.get("summary_text")
             or result.get("generated_text")
         )
 
-    else:
-
-        summary = (
-            getattr(result, "summary_text", None)
-            or getattr(result, "generated_text", None)
-        )
-
     if not summary:
         raise RuntimeError(
-            "Hugging Face returned an empty summary."
+            f"Unexpected Hugging Face response: {result}"
         )
 
     return summary.strip()
 
-
-# ==================================================
-# 7. HOME ENDPOINT
-# ==================================================
-
+# Home
 @app.get("/")
 def home():
-
     return {
         "status": "success",
         "message": "Text Summarizer API is running!",
@@ -196,37 +121,21 @@ def home():
         )
     }
 
-
-# ==================================================
-# 8. HEALTH CHECK
-# ==================================================
-
+# Health
 @app.get("/health")
 def health():
-
     return {
         "status": "healthy",
-        "huggingface_token_configured": bool(HF_TOKEN),
-        "inference_client_configured": client is not None
+        "token_configured": bool(HF_TOKEN),
+        "client_configured": client is not None,
+        "endpoint_configured": bool(HF_INFERENCE_URL)
     }
 
-
-# ==================================================
-# 9. SUMMARIZATION API
-# ==================================================
-
+# Summarize
 @app.post("/summarize/")
 def summarize(dialogue_input: DialogueInput):
 
     try:
-
-        if not dialogue_input.dialogue.strip():
-
-            raise HTTPException(
-                status_code=400,
-                detail="Please enter text to summarize."
-            )
-
         summary = summarize_dialogue(
             dialogue_input.dialogue
         )
@@ -236,25 +145,16 @@ def summarize(dialogue_input: DialogueInput):
             "summary": summary
         }
 
-    except HTTPException:
-        raise
-
     except ValueError as e:
-
         raise HTTPException(
             status_code=400,
             detail=str(e)
         )
 
     except Exception as e:
-
-        print("Hugging Face inference error:", str(e))
+        logger.exception("Hugging Face inference failed")
 
         raise HTTPException(
             status_code=502,
-            detail=(
-                "Hugging Face inference failed. "
-                "Check your token, model availability, "
-                "provider support and billing."
-            )
+            detail=f"Hugging Face error: {str(e)[:1000]}"
         )
