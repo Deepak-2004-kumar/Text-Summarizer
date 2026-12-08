@@ -8,20 +8,20 @@ from pydantic import BaseModel
 from transformers import T5ForConditionalGeneration, T5Tokenizer
 
 
-# --------------------------------------------------
-# 1. FastAPI application
-# --------------------------------------------------
+# ==================================================
+# 1. FASTAPI APPLICATION
+# ==================================================
 
 app = FastAPI(
     title="Text Summarizer API",
-    description="Text Summarization using a fine-tuned T5 model",
+    description="Text Summarization using Fine-Tuned T5 Model",
     version="1.0.0"
 )
 
 
-# --------------------------------------------------
-# 2. CORS configuration
-# --------------------------------------------------
+# ==================================================
+# 2. CORS CONFIGURATION
+# ==================================================
 
 app.add_middleware(
     CORSMiddleware,
@@ -30,98 +30,109 @@ app.add_middleware(
     ],
     allow_credentials=False,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*"]
 )
 
 
-# --------------------------------------------------
-# 3. Hugging Face model configuration
-# --------------------------------------------------
+# ==================================================
+# 3. HUGGING FACE MODEL CONFIGURATION
+# ==================================================
 
 MODEL_ID = "Deepakank/text-summarizer"
 
-# Your repository currently shows a folder named
-# text-summarizer, so load model files from that folder.
-MODEL_SUBFOLDER = "text-summarizer"
 
-
-# --------------------------------------------------
-# 4. Select device
-# --------------------------------------------------
+# ==================================================
+# 4. DEVICE CONFIGURATION
+# ==================================================
 
 if torch.cuda.is_available():
     device = torch.device("cuda")
+
 elif (
     hasattr(torch.backends, "mps")
     and torch.backends.mps.is_available()
 ):
     device = torch.device("mps")
+
 else:
     device = torch.device("cpu")
 
-print("Using device:", device)
+print("Selected device:", device)
 
 
-# --------------------------------------------------
-# 5. Load model and tokenizer
-# --------------------------------------------------
+# ==================================================
+# 5. LOAD TRAINED T5 MODEL
+# ==================================================
 
 try:
+
+    print("Loading tokenizer from Hugging Face...")
+
     tokenizer = T5Tokenizer.from_pretrained(
-        MODEL_ID,
-        subfolder=MODEL_SUBFOLDER
+        MODEL_ID
     )
 
+    print("Loading T5 model from Hugging Face...")
+
     model = T5ForConditionalGeneration.from_pretrained(
-        MODEL_ID,
-        subfolder=MODEL_SUBFOLDER
+        MODEL_ID
     )
 
     model.to(device)
     model.eval()
 
-    print("T5 model loaded successfully!")
+    print("Model loaded successfully!")
+    print("Model repository:", MODEL_ID)
 
 except Exception as e:
-    print("Model loading error:", str(e))
+
+    print("ERROR WHILE LOADING MODEL:")
+    print(str(e))
+
     raise RuntimeError(
-        "Unable to load the T5 model from Hugging Face."
+        "Could not load the trained T5 model. "
+        "Check that model.safetensors or "
+        "pytorch_model.bin exists in your Hugging Face repository."
     ) from e
 
 
-# --------------------------------------------------
-# 6. Request data model
-# --------------------------------------------------
+# ==================================================
+# 6. REQUEST MODEL
+# ==================================================
 
 class DialogueInput(BaseModel):
     dialogue: str
 
 
-# --------------------------------------------------
-# 7. Clean input text
-# --------------------------------------------------
+# ==================================================
+# 7. TEXT CLEANING FUNCTION
+# ==================================================
 
 def clean_data(text: str) -> str:
 
     text = re.sub(r"\r\n", " ", text)
+
     text = re.sub(r"\s+", " ", text)
+
     text = re.sub(r"<.*?>", " ", text)
+
     text = text.strip().lower()
 
     return text
 
 
-# --------------------------------------------------
-# 8. Summarization function
-# --------------------------------------------------
+# ==================================================
+# 8. SUMMARIZATION FUNCTION
+# ==================================================
 
 def summarize_dialogue(dialogue: str) -> str:
 
     dialogue = clean_data(dialogue)
 
     if not dialogue:
-        raise ValueError("Please enter some text to summarize.")
+        raise ValueError("Please enter text to summarize.")
 
+    # Tokenize input text
     inputs = tokenizer(
         dialogue,
         padding="max_length",
@@ -130,11 +141,13 @@ def summarize_dialogue(dialogue: str) -> str:
         return_tensors="pt"
     )
 
+    # Move tensors to selected device
     inputs = {
         key: value.to(device)
         for key, value in inputs.items()
     }
 
+    # Generate summary
     with torch.inference_mode():
 
         summary_ids = model.generate(
@@ -145,6 +158,7 @@ def summarize_dialogue(dialogue: str) -> str:
             early_stopping=True
         )
 
+    # Decode generated tokens
     summary = tokenizer.decode(
         summary_ids[0],
         skip_special_tokens=True
@@ -153,22 +167,37 @@ def summarize_dialogue(dialogue: str) -> str:
     return summary
 
 
-# --------------------------------------------------
-# 9. Home / health endpoint
-# --------------------------------------------------
+# ==================================================
+# 9. HOME ENDPOINT
+# ==================================================
 
 @app.get("/")
 async def home():
 
     return {
+        "status": "success",
         "message": "Text Summarizer API is running!",
-        "model": MODEL_ID
+        "model": MODEL_ID,
+        "device": str(device)
     }
 
 
-# --------------------------------------------------
-# 10. Summarization API endpoint
-# --------------------------------------------------
+# ==================================================
+# 10. HEALTH CHECK ENDPOINT
+# ==================================================
+
+@app.get("/health")
+async def health():
+
+    return {
+        "status": "healthy",
+        "model_loaded": model is not None
+    }
+
+
+# ==================================================
+# 11. SUMMARIZATION API
+# ==================================================
 
 @app.post("/summarize/")
 async def summarize(dialogue_input: DialogueInput):
@@ -176,6 +205,7 @@ async def summarize(dialogue_input: DialogueInput):
     try:
 
         if not dialogue_input.dialogue.strip():
+
             raise HTTPException(
                 status_code=400,
                 detail="Please enter text to summarize."
@@ -186,11 +216,19 @@ async def summarize(dialogue_input: DialogueInput):
         )
 
         return {
+            "status": "success",
             "summary": summary
         }
 
     except HTTPException:
         raise
+
+    except ValueError as e:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(e)
+        )
 
     except Exception as e:
 
@@ -198,5 +236,5 @@ async def summarize(dialogue_input: DialogueInput):
 
         raise HTTPException(
             status_code=500,
-            detail="Error while generating summary."
+            detail="Something went wrong while generating the summary."
         )
