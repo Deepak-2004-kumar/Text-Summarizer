@@ -1,5 +1,7 @@
 
+import os
 import re
+import threading
 import torch
 
 from fastapi import FastAPI, HTTPException
@@ -9,14 +11,19 @@ from transformers import T5ForConditionalGeneration, T5Tokenizer
 
 
 # ==================================================
-# 1. FASTAPI APPLICATION
+# 1. APPLICATION CONFIGURATION
 # ==================================================
 
 app = FastAPI(
     title="Text Summarizer API",
     description="Text Summarization using Fine-Tuned T5 Model",
-    version="1.0.0"
+    version="2.0.0"
 )
+
+MODEL_ID = "Deepakank/text-summarizer"
+
+# Hugging Face repository must contain the model weights
+# and tokenizer files in its root directory.
 
 
 # ==================================================
@@ -35,94 +42,82 @@ app.add_middleware(
 
 
 # ==================================================
-# 3. HUGGING FACE MODEL CONFIGURATION
+# 3. CPU MEMORY CONFIGURATION
 # ==================================================
 
-MODEL_ID = "Deepakank/text-summarizer"
+# Limit CPU threads to reduce overhead.
+torch.set_num_threads(1)
 
+# Use CPU on Render.
+device = torch.device("cpu")
 
-# ==================================================
-# 4. DEVICE CONFIGURATION
-# ==================================================
-
-if torch.cuda.is_available():
-    device = torch.device("cuda")
-
-elif (
-    hasattr(torch.backends, "mps")
-    and torch.backends.mps.is_available()
-):
-    device = torch.device("mps")
-
-else:
-    device = torch.device("cpu")
-
-print("Selected device:", device)
+print("Using device:", device)
 
 
 # ==================================================
-# 5. LOAD TRAINED T5 MODEL
+# 4. LOAD TOKENIZER AND MODEL
 # ==================================================
 
 try:
 
-    print("Loading tokenizer from Hugging Face...")
+    print("Loading tokenizer...")
 
     tokenizer = T5Tokenizer.from_pretrained(
         MODEL_ID
     )
 
-    print("Loading T5 model from Hugging Face...")
+    print("Loading T5 model...")
 
     model = T5ForConditionalGeneration.from_pretrained(
-        MODEL_ID
+        MODEL_ID,
+        low_cpu_mem_usage=True,
+        use_safetensors=True
     )
 
     model.to(device)
     model.eval()
 
-    print("Model loaded successfully!")
-    print("Model repository:", MODEL_ID)
+    print("T5 model loaded successfully!")
 
 except Exception as e:
 
-    print("ERROR WHILE LOADING MODEL:")
-    print(str(e))
+    print("MODEL LOADING ERROR:", str(e))
 
     raise RuntimeError(
-        "Could not load the trained T5 model. "
-        "Check that model.safetensors or "
-        "pytorch_model.bin exists in your Hugging Face repository."
+        "Unable to load T5 model. "
+        "Check Hugging Face model files and available memory."
     ) from e
 
 
+# Prevent simultaneous generation requests
+# from consuming excessive memory.
+inference_lock = threading.Lock()
+
+
 # ==================================================
-# 6. REQUEST MODEL
+# 5. REQUEST MODEL
 # ==================================================
 
 class DialogueInput(BaseModel):
+
     dialogue: str
 
 
 # ==================================================
-# 7. TEXT CLEANING FUNCTION
+# 6. CLEAN TEXT
 # ==================================================
 
 def clean_data(text: str) -> str:
 
     text = re.sub(r"\r\n", " ", text)
-
     text = re.sub(r"\s+", " ", text)
-
     text = re.sub(r"<.*?>", " ", text)
 
-    text = text.strip().lower()
-
-    return text
+    return text.strip().lower()
 
 
 # ==================================================
-# 8. SUMMARIZATION FUNCTION
+# 7. SUMMARIZATION FUNCTION
 # ==================================================
 
 def summarize_dialogue(dialogue: str) -> str:
@@ -132,33 +127,30 @@ def summarize_dialogue(dialogue: str) -> str:
     if not dialogue:
         raise ValueError("Please enter text to summarize.")
 
-    # Tokenize input text
+    # Keep input size limited to reduce memory usage.
     inputs = tokenizer(
         dialogue,
         padding="max_length",
-        max_length=512,
+        max_length=384,
         truncation=True,
         return_tensors="pt"
     )
 
-    # Move tensors to selected device
     inputs = {
         key: value.to(device)
         for key, value in inputs.items()
     }
 
-    # Generate summary
     with torch.inference_mode():
 
         summary_ids = model.generate(
             input_ids=inputs["input_ids"],
             attention_mask=inputs["attention_mask"],
-            max_length=150,
-            num_beams=4,
+            max_length=100,
+            num_beams=2,
             early_stopping=True
         )
 
-    # Decode generated tokens
     summary = tokenizer.decode(
         summary_ids[0],
         skip_special_tokens=True
@@ -168,7 +160,7 @@ def summarize_dialogue(dialogue: str) -> str:
 
 
 # ==================================================
-# 9. HOME ENDPOINT
+# 8. HOME ENDPOINT
 # ==================================================
 
 @app.get("/")
@@ -183,7 +175,7 @@ async def home():
 
 
 # ==================================================
-# 10. HEALTH CHECK ENDPOINT
+# 9. HEALTH CHECK
 # ==================================================
 
 @app.get("/health")
@@ -196,32 +188,31 @@ async def health():
 
 
 # ==================================================
-# 11. SUMMARIZATION API
+# 10. SUMMARIZATION API
 # ==================================================
 
 @app.post("/summarize/")
-async def summarize(dialogue_input: DialogueInput):
+def summarize(dialogue_input: DialogueInput):
+
+    if not dialogue_input.dialogue.strip():
+
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter text to summarize."
+        )
 
     try:
 
-        if not dialogue_input.dialogue.strip():
+        with inference_lock:
 
-            raise HTTPException(
-                status_code=400,
-                detail="Please enter text to summarize."
+            summary = summarize_dialogue(
+                dialogue_input.dialogue
             )
-
-        summary = summarize_dialogue(
-            dialogue_input.dialogue
-        )
 
         return {
             "status": "success",
             "summary": summary
         }
-
-    except HTTPException:
-        raise
 
     except ValueError as e:
 
@@ -232,9 +223,9 @@ async def summarize(dialogue_input: DialogueInput):
 
     except Exception as e:
 
-        print("Summarization error:", str(e))
+        print("SUMMARIZATION ERROR:", str(e))
 
         raise HTTPException(
             status_code=500,
-            detail="Something went wrong while generating the summary."
+            detail="Error while generating summary."
         )
