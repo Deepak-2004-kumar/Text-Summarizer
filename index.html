@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 
@@ -8,7 +9,6 @@
     <title>Text Summarizer</title>
 
     <style>
-
         body {
             font-family: Arial, sans-serif;
             margin: 0;
@@ -85,10 +85,10 @@
 
         #summary-text {
             line-height: 1.6;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
         }
-
     </style>
-
 </head>
 
 <body>
@@ -97,12 +97,11 @@
 
         <h1>Text Summarizer</h1>
 
-        <h3>Using HuggingFace Transformer</h3>
+        <h3>Using Fine-Tuned T5 Transformer</h3>
 
         <p>
             Write or paste your content below for quick summarization.
         </p>
-
 
         <form id="summarization-form">
 
@@ -118,21 +117,25 @@
 
         </form>
 
-
         <div class="summary-output">
 
             <h3 id="summary-heading">
                 Content Summary
             </h3>
 
-            <p id="summary-text"></p>
+            <p id="summary-text">
+                Your summary will appear here.
+            </p>
 
         </div>
 
     </div>
 
-
     <script>
+
+        // Your deployed Render backend URL
+        const API_URL =
+            "https://text-summarizer-1-ojed.onrender.com";
 
         document
             .getElementById("summarization-form")
@@ -140,8 +143,6 @@
 
                 e.preventDefault();
 
-
-                // Get input and output elements
                 const dialogueInput =
                     document.getElementById("dialogue-input");
 
@@ -151,90 +152,56 @@
                 const submitButton =
                     e.target.querySelector("button");
 
-
-                // Get dialogue
                 const dialogue =
                     dialogueInput.value.trim();
 
-
-                // Check empty input
                 if (!dialogue) {
-
                     summaryText.innerText =
                         "Please enter some dialogue.";
-
                     return;
                 }
 
-
-                // Show processing message
                 summaryText.innerText =
-                    "Processing...";
+                    "Generating summary... Please wait.";
 
                 submitButton.disabled = true;
 
-
                 try {
 
-                    // Send request to FastAPI
-                    const response = await fetch("/summarize/", {
+                    const response = await fetch(
+                        `${API_URL}/summarize/`,
+                        {
+                            method: "POST",
 
-                        method: "POST",
+                            headers: {
+                                "Content-Type": "application/json"
+                            },
 
-                        headers: {
-                            "Content-Type": "application/json"
-                        },
+                            body: JSON.stringify({
+                                text: dialogue
+                            })
+                        }
+                    );
 
-                        body: JSON.stringify({
-                            dialogue: dialogue
-                        })
+                    const data = await response.json();
 
-                    });
-
-
-                    // Check response
                     if (!response.ok) {
-
-                        const errorText =
-                            await response.text();
-
-                        console.error(
-                            "Server error:",
-                            errorText
-                        );
-
                         throw new Error(
-                            `Server error: ${response.status}`
+                            data.detail || "Summarization failed."
                         );
                     }
 
-
-                    // Convert response to JSON
-                    const data =
-                        await response.json();
-
-
-                    console.log(
-                        "Backend response:",
-                        data
-                    );
-
-
-                    // Display summary
                     summaryText.innerText =
-                        data.summary;
+                        data.summary || "No summary generated.";
 
                 }
 
                 catch (err) {
 
-                    console.error(
-                        "Error:",
-                        err
-                    );
+                    console.error("Summarization error:", err);
 
                     summaryText.innerText =
-                        `Error: ${err.message}`;
+                        "Error: " + err.message;
 
                 }
 
@@ -249,5 +216,4 @@
     </script>
 
 </body>
-
 </html>
