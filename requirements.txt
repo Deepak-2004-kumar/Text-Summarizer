@@ -2,4 +2,4 @@
 
 fastapi
 uvicorn[standard]
-huggingface_hub
+gradio_client
