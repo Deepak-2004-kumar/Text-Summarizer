@@ -10,12 +10,14 @@ app = FastAPI(title="Text Summarizer API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "https://text-summarizer-eight-nu.vercel.app"
+        "https://text-summarizer-eight-nu.vercel.app",
+        "https://text-summarizer-itnclutiz-team-allied.vercel.app",
     ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 
 GRADIO_URL = os.getenv("GRADIO_URL")
 
